@@ -1241,6 +1241,9 @@ class TestOpenMPVendors(TestCase):
         expected['win32'] = "MS"
         expected['darwin'] = "Intel"
         expected['linux'] = "GNU"
+        if hasattr(omppool, 'set_cpu_group'):
+            # CPU groups need clang
+            expected['linux'] = "Intel"
 
         # only check OS that are supported, custom toolchains may well work as
         # may other OS

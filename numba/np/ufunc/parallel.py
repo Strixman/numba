@@ -14,7 +14,9 @@ import os
 import sys
 import warnings
 from threading import RLock as threadRLock
-from ctypes import CFUNCTYPE, c_int, CDLL, POINTER, c_uint
+from contextlib import contextmanager
+from ctypes import CFUNCTYPE, c_char_p, c_int, CDLL, POINTER, c_uint
+from functools import cached_property
 
 import numpy as np
 
@@ -524,6 +526,7 @@ def _launch_threads():
             launch_threads(NUM_THREADS)
 
             _load_threading_functions(lib)  # load late
+            _load_cpu_groups(lib)
 
             # set library name so it can be queried
             global _threading_layer
@@ -561,6 +564,140 @@ def _load_threading_functions(lib):
                                 c_uint,
                                 POINTER(c_int),
                                 POINTER(c_int))(lib.get_sched_size)
+
+
+# OpenMP CPU groups, None if the threading layer does not support them
+_cpu_groups = None
+
+
+class _CPUGroups:
+    """
+    The groups of CPUs that the OpenMP runtime offers as offload devices.
+    """
+    _UID_MARK = '-cpugroup-'
+
+    def __init__(self, lib):
+        def bind(name, restype, *argtypes):
+            return CFUNCTYPE(restype, *argtypes)(getattr(lib, name))
+
+        self.get = bind('get_cpu_group', c_int)
+        self.set = bind('set_cpu_group', None, c_int, c_int)
+        self.set_default = bind('set_default_cpu_group', None, c_int, c_int)
+        self.in_parallel_region = bind('in_parallel_region', c_int)
+        self._query_size = bind('query_cpu_group_size', c_int, c_int)
+        self._get_num_devices = bind('get_num_devices', c_int)
+        self._get_uid = bind('get_device_uid', c_char_p, c_int)
+        self._sizes = {}
+
+    @cached_property
+    def devices(self):
+        # The first query of a device starts the offload runtime.
+        devices = {}
+        for device in range(self._get_num_devices()):
+            uid = (self._get_uid(device) or b'').decode()
+            if self._UID_MARK in uid:
+                devices[uid.split(self._UID_MARK, 1)[1]] = device
+        return devices
+
+    def find(self, name):
+        """Return the device number and the number of threads of a group."""
+        if name is None:
+            return -1, 0
+        try:
+            device = self.devices[name]
+        except KeyError:
+            raise ValueError(f"Unknown CPU group {name!r}, available groups: "
+                             f"{', '.join(self.devices) or 'none'}") from None
+        if device not in self._sizes:
+            size = self._query_size(device)
+            if size < 1:
+                raise RuntimeError(f"CPU group {name!r} cannot run code")
+            self._sizes[device] = size
+        return device, self._sizes[device]
+
+
+def _load_cpu_groups(lib):
+    global _cpu_groups
+    if hasattr(lib, 'set_cpu_group'):
+        _cpu_groups = _CPUGroups(lib)
+    if config.CPU_GROUP:
+        _require_cpu_groups().set_default(*_cpu_groups.find(config.CPU_GROUP))
+
+
+def _require_cpu_groups():
+    if _cpu_groups is None:
+        raise RuntimeError("CPU groups require the 'omp' threading layer and "
+                           "a Numba build with NUMBA_OMP_CPU_GROUPS")
+    return _cpu_groups
+
+
+def get_cpu_groups():
+    """
+    Get the names of the available CPU groups.
+
+    Returns
+    -------
+    A tuple of names. It is empty if the threading layer does not support CPU
+    groups, or if the environment does not define any.
+
+    See Also
+    --------
+    set_cpu_group, cpu_group
+    """
+    _launch_threads()
+    return tuple(_cpu_groups.devices) if _cpu_groups else ()
+
+
+def get_cpu_group():
+    """
+    Get the name of the CPU group that runs the parallel regions of the
+    current thread, or ``None`` if they run on the threads of the host.
+    """
+    _launch_threads()
+    device = _cpu_groups.get() if _cpu_groups else -1
+    if device >= 0:
+        for name, value in _cpu_groups.devices.items():
+            if value == device:
+                return name
+    return None
+
+
+def set_cpu_group(name):
+    """
+    Run the parallel regions that the current thread starts on a CPU group.
+
+    While a group is selected, :func:`~.get_num_threads` is at most the number
+    of threads of the group.
+
+    Parameters
+    ----------
+    name: The name of the group, or ``None`` for the threads of the host.
+
+    See Also
+    --------
+    get_cpu_groups, cpu_group, :envvar:`NUMBA_CPU_GROUP`
+    """
+    _launch_threads()
+    if name is None and _cpu_groups is None:
+        return
+    groups = _require_cpu_groups()
+    if groups.in_parallel_region():
+        raise RuntimeError("Cannot select a CPU group in a parallel region")
+    groups.set(*groups.find(name))
+
+
+@contextmanager
+def cpu_group(name):
+    """
+    Context manager that selects a CPU group with :func:`~.set_cpu_group` and
+    restores the previous selection of the current thread at the end.
+    """
+    previous = get_cpu_group()
+    set_cpu_group(name)
+    try:
+        yield
+    finally:
+        set_cpu_group(previous)
 
 
 # Some helpers to make set_num_threads jittable

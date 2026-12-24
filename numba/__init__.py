@@ -101,7 +101,8 @@ from numba.core.decorators import (cfunc, jit, njit, stencil,
 from numba.np.ufunc import (vectorize, guvectorize, threading_layer,
                             get_num_threads, set_num_threads,
                             set_parallel_chunksize, get_parallel_chunksize,
-                            get_thread_id)
+                            get_thread_id, get_cpu_groups, get_cpu_group,
+                            set_cpu_group, cpu_group)
 
 # Re-export Numpy helpers
 from numba.np.numpy_support import carray, farray, from_dtype
@@ -149,6 +150,10 @@ __all__ = [
     "set_parallel_chunksize",
     "get_parallel_chunksize",
     "parallel_chunksize",
+    "get_cpu_groups",
+    "get_cpu_group",
+    "set_cpu_group",
+    "cpu_group",
 ]
 __all__ += types.__all__
 __all__ += errors.__all__

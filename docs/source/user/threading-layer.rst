@@ -189,6 +189,66 @@ system level libraries, some additional things to note:
 * On OSX (arm64), the ``llvm-openmp`` package is required to enable the OpenMP based
   threading layer.
 
+.. _numba-cpu-groups:
+
+Running on a group of CPUs
+--------------------------
+
+.. note:: This feature is experimental and only available on Linux.
+
+Some systems have different kinds of CPU cores, for example fast and efficient
+cores, or clusters with different vector lengths. An OpenMP runtime with
+support for CPU groups offers each group as an offload device, and the ``omp``
+threading layer can run parallel regions on it. The environment defines the
+groups before Python starts:
+
+.. code:: bash
+
+   $ export LIBOMPTARGET_HOST_CPU_GROUPS="little:1-3;big:4-7"
+   $ export NUMBA_THREADING_LAYER=omp
+
+:func:`numba.cpu_group` selects a group by name. The compiled function stays
+the same and uses the arrays in place:
+
+.. code:: python
+
+   from numba import cpu_group, njit, prange
+
+   @njit(parallel=True)
+   def scale(a, factor):
+       for i in prange(len(a)):
+           a[i] *= factor
+
+   with cpu_group("big"):
+       scale(a, 2.0)
+
+The selection belongs to the calling thread, so that two Python threads can use
+two groups at the same time with ``nogil=True`` functions. Only parallel regions
+run on the group, everything else stays on the calling thread. Set
+:envvar:`NUMBA_CPU_GROUP` to select a group without changing the program.
+
+* The groups are used by at most :obj:`numba.config.NUMBA_NUM_THREADS` threads.
+* Leave a CPU for the calling thread out of the groups, and set
+  ``OMP_PROC_BIND=true`` and ``OMP_PLACES=threads`` to give each thread a CPU.
+* A forked child process cannot use groups if its parent used one, the OpenMP
+  runtime terminates it. Its other parallel regions work.
+
+CPU groups need a Numba build with clang, an OpenMP runtime that supports
+them, and the target triple of the CPU:
+
+.. code:: bash
+
+   $ CC=clang CXX=clang++ NUMBA_OMP_CPU_GROUPS=riscv64-unknown-linux-gnu \
+     python -m pip install --no-build-isolation .
+
+.. autofunction:: numba.cpu_group
+
+.. autofunction:: numba.set_cpu_group
+
+.. autofunction:: numba.get_cpu_group
+
+.. autofunction:: numba.get_cpu_groups
+
 .. _setting_the_number_of_threads:
 
 Setting the Number of Threads
