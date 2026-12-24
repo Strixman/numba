@@ -206,8 +206,7 @@ class TestDebugInfoEmission(TestCase):
         # The following checks that:
         # * the alloca and store have no !dbg
         # * the arithmetic occurs in the order defined and with !dbg
-        # * that the !dbg entries are monotonically increasing in value with
-        #   source line number
+        # * that the !dbg entries occur in the order of the source lines
 
         sig = (types.float64,)
         metadata = self._get_metadata(foo, sig=sig)
@@ -237,14 +236,17 @@ class TestDebugInfoEmission(TestCase):
                 self.fail("Math opcodes are not contiguous")
         self.assertFalse(op_expect, "Math opcodes were not found")
 
-        # Parse out metadata from end of each line, check it monotonically
-        # ascends with LLVM source line. Also store all the dbg references,
-        # these will be checked later.
-        line2dbg = set()
+        # Parse out metadata from end of each line and store all the dbg
+        # references in order, these will be checked later. The references are
+        # taken from the module as LLVM can number the metadata of a single
+        # instruction differently.
+        func_ir = full_ir[full_ir.index(f'@{name}('):].split('\n}', 1)[0]
+        ir_lines = {line.split(', !dbg ')[0]: line
+                    for line in func_ir.splitlines()}
+        line2dbg = []
         re_dbg_ref = re.compile(r'.*!dbg (![0-9]+).*$')
-        found = -1
         for instr in instrs:
-            inst_as_str = str(instr)
+            inst_as_str = ir_lines[str(instr).split(', !dbg ')[0]]
             matched = re_dbg_ref.match(inst_as_str)
             if not matched:
                 # if there's no match, ensure it is one of alloca or store,
@@ -256,13 +258,10 @@ class TestDebugInfoEmission(TestCase):
             groups = matched.groups()
             self.assertEqual(len(groups), 1)
             dbg_val = groups[0]
-            int_dbg_val = int(dbg_val[1:])
-            if found >= 0:
-                self.assertTrue(int_dbg_val >= found)
-            found = int_dbg_val
             # some lines will alias dbg info, this is fine, it's only used to
             # make sure that the line numbers are correct WRT python
-            line2dbg.add(dbg_val)
+            if dbg_val not in line2dbg:
+                line2dbg.append(dbg_val)
 
         pysrc, pysrc_line_start = inspect.getsourcelines(foo)
 
@@ -280,8 +279,7 @@ class TestDebugInfoEmission(TestCase):
         pyln_range = [pysrc_line_start + 2 + x for x in offsets]
 
         # do the check
-        for (k, line_no) in zip(sorted(line2dbg, key=lambda x: int(x[1:])),
-                                pyln_range):
+        for (k, line_no) in zip(line2dbg, pyln_range):
             dilocation_info = metadata_definition_map[k]
             self.assertIn(f'line: {line_no}', dilocation_info)
 
