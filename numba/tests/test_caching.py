@@ -1066,6 +1066,19 @@ class TestCacheWithCpuSetting(DispatcherCacheUsecasesTest):
     # Disable parallel testing due to envvars modification
     _numba_parallel_test_ = False
 
+    @staticmethod
+    def codegen_key(cpu_name, cpu_features):
+        # Cache entries identify the effective target machine settings.
+        with override_config('CPU_NAME', cpu_name), \
+                override_config('CPU_FEATURES', cpu_features):
+            return codegen.JITCPUCodegen('cache_test').magic_tuple()
+
+    def check_codegen_keys(self, *expected):
+        mod = self.import_module()
+        cache_file = mod.add_usecase._cache._cache_file
+        self.assertCountEqual([key[1] for key in cache_file._load_index()],
+                              expected)
+
     def check_later_mtimes(self, mtimes_old):
         match_count = 0
         for k, v in self.get_cache_mtimes().items():
@@ -1075,14 +1088,17 @@ class TestCacheWithCpuSetting(DispatcherCacheUsecasesTest):
         self.assertGreater(match_count, 0,
                            msg='nothing to compare')
 
-    @unittest.skipIf(ll.get_host_cpu_name() == "generic",
-                     "LLVM detected 'generic' CPU")
     def test_user_set_cpu_name(self):
         self.check_pycache(0)
+        host_cpu = ll.get_host_cpu_name()
+        host_key = self.codegen_key(host_cpu, '')
+        generic_key = self.codegen_key('generic', '')
+        if host_key == generic_key:
+            self.skipTest('Host CPU uses the generic target')
 
-        # Run initial test without NUMBA_CPU_NAME to ensure host CPU
+        # Run with the host CPU and an explicit empty feature override.
         self.run_in_separate_process(
-            envvars={'NUMBA_CPU_NAME': ll.get_host_cpu_name(),
+            envvars={'NUMBA_CPU_NAME': host_cpu,
                      'NUMBA_CPU_FEATURES': ''}
         )
         mtimes = self.get_cache_mtimes()
@@ -1096,28 +1112,18 @@ class TestCacheWithCpuSetting(DispatcherCacheUsecasesTest):
 
         self.check_later_mtimes(mtimes)
         self.assertGreater(len(self.cache_contents()), cache_size)
-        # Check cache index
-        mod = self.import_module()
-        cache = mod.add_usecase._cache
-        cache_file = cache._cache_file
-        cache_index = cache_file._load_index()
-        self.assertEqual(len(cache_index), 2)
-        [key_a, key_b] = cache_index.keys()
-        if key_a[1][1] == 'generic':
-            key_generic, key_host = key_a, key_b
-        else:
-            key_host, key_generic = key_a, key_b
-        self.assertEqual(key_host[1][1], ll.get_host_cpu_name())
-        self.assertEqual(key_host[1][2], '')
-        self.assertEqual(key_generic[1][1], 'generic')
-        self.assertEqual(key_generic[1][2], '')
+        self.check_codegen_keys(host_key, generic_key)
 
     def test_user_set_cpu_features(self):
         self.check_pycache(0)
 
-        cpu_codegen = cpu_target.target_context.codegen()
-
-        system_features = codegen.get_host_cpu_features()
+        cpu_name = cpu_target.target_context.codegen()._get_host_cpu_name()
+        if codegen._is_linux_riscv64(ll.get_process_triple()):
+            system_features = codegen._get_riscv64_host_features()
+            my_cpu_features = '' if system_features == '-v' else '-v'
+        else:
+            system_features = codegen.get_host_cpu_features()
+            my_cpu_features = '-sse;-avx'
 
         # Run initial testing with default CPU features
         self.run_in_separate_process(
@@ -1126,32 +1132,14 @@ class TestCacheWithCpuSetting(DispatcherCacheUsecasesTest):
         cache_size = len(self.cache_contents())
 
         mtimes = self.get_cache_mtimes()
-        # Change CPU feature
-        my_cpu_features = '-sse;-avx'
-
         self.assertNotEqual(system_features, my_cpu_features)
         self.run_in_separate_process(
             envvars={'NUMBA_CPU_FEATURES': my_cpu_features},
         )
         self.check_later_mtimes(mtimes)
         self.assertGreater(len(self.cache_contents()), cache_size)
-        # Check cache index
-        mod = self.import_module()
-        cache = mod.add_usecase._cache
-        cache_file = cache._cache_file
-        cache_index = cache_file._load_index()
-        self.assertEqual(len(cache_index), 2)
-        [key_a, key_b] = cache_index.keys()
-
-        if key_a[1][2] == my_cpu_features:
-            key_modified, key_host = key_a, key_b
-        else:
-            key_host, key_modified = key_a, key_b
-
-        self.assertEqual(key_host[1][1], cpu_codegen._get_host_cpu_name())
-        self.assertEqual(key_host[1][2], system_features)
-        self.assertEqual(key_modified[1][1], cpu_codegen._get_host_cpu_name())
-        self.assertEqual(key_modified[1][2], my_cpu_features)
+        self.check_codegen_keys(self.codegen_key(cpu_name, system_features),
+                                self.codegen_key(cpu_name, my_cpu_features))
 
 
 class TestMultiprocessCache(BaseCacheTest):

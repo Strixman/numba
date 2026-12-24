@@ -158,11 +158,13 @@ class _ModuleCompiler(object):
             library.add_ir_module(nrt_module)
 
         for entry in self.export_entries:
-            cres = compile_extra(self.typing_context, self.context,
-                                entry.function,
-                                entry.signature.args,
-                                entry.signature.return_type, flags,
-                                locals={}, library=library)
+            with codegen.portable_libraries(
+                    cpu_target.target_context.codegen()):
+                cres = compile_extra(self.typing_context, self.context,
+                                     entry.function,
+                                     entry.signature.args,
+                                     entry.signature.return_type, flags,
+                                     locals={}, library=library)
 
             # Fix up dynamic exc globals
             module = library._final_module

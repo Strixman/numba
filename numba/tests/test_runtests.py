@@ -256,9 +256,15 @@ class TestCase(unittest.TestCase):
         code = """if 1:
         from unittest import mock
         from llvmlite import binding as llvm
+        from numba.core.codegen import (
+            JitEngine, OrcJitEngine, _is_linux_riscv64,
+        )
         error = RuntimeError("Detected compilation during test listing")
-        with mock.patch.object(llvm.ExecutionEngine, 'finalize_object',
-                               side_effect=error):
+        if _is_linux_riscv64(llvm.get_process_triple()):
+            engine, finalize = OrcJitEngine, 'link_object'
+        else:
+            engine, finalize = JitEngine, 'finalize_object'
+        with mock.patch.object(engine, finalize, side_effect=error):
             import numba
             {0}
         """
