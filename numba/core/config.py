@@ -420,6 +420,9 @@ class _EnvReloader(object):
         )
         THREADING_LAYER = _readenv("NUMBA_THREADING_LAYER", str, 'default')
 
+        # OpenMP CPU group that runs parallel regions by default
+        CPU_GROUP = _readenv("NUMBA_CPU_GROUP", str, '')
+
         # CUDA Configs
 
         # Whether to warn about kernel launches where a host array

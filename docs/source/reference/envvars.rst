@@ -708,6 +708,12 @@ Threading Control
    * ``omp`` - A threading layer backed by OpenMP.
    * ``workqueue`` - A simple built-in work-sharing task scheduler.
 
+.. envvar:: NUMBA_CPU_GROUP
+
+   The name of the CPU group that runs parallel regions unless the program
+   selects another one with :func:`numba.set_cpu_group`. It requires the ``omp``
+   threading layer, see :ref:`numba-cpu-groups`.
+
 .. envvar:: NUMBA_THREADING_LAYER_PRIORITY
 
    This environment variable controls the order in which the libraries used for

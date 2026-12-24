@@ -351,6 +351,14 @@ def get_ext_modules():
         print("OpenMP disabled")
     elif have_openmp:
         print("Using OpenMP from:", have_openmp)
+        # Offload to CPU groups, this requires clang with the target triple
+        # given by NUMBA_OMP_CPU_GROUPS, e.g. riscv64-unknown-linux-gnu
+        cpu_groups_target = os.getenv('NUMBA_OMP_CPU_GROUPS')
+        if cpu_groups_target:
+            print("Using OpenMP CPU groups for:", cpu_groups_target)
+            offload_flag = f'-fopenmp-targets={cpu_groups_target}'
+            ompcompileflags += [offload_flag, '-DNUMBA_OMP_CPU_GROUPS']
+            omplinkflags += [offload_flag]
         # OpenMP backed work queue
         ext_np_ufunc_omppool_backend = Extension(
             name='numba.np.ufunc.omppool',
