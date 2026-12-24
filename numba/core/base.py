@@ -314,8 +314,11 @@ class BaseContext(object):
         """
         if envname not in module.globals:
             gv = llvmir.GlobalVariable(module, cgutils.voidptr_t, name=envname)
-            gv.linkage = 'common'
-            gv.initializer = cgutils.get_null_value(gv.type.pointee)
+            if self.codegen().uses_jitlink:
+                gv.linkage = 'external'
+            else:
+                gv.linkage = 'common'
+                gv.initializer = cgutils.get_null_value(gv.type.pointee)
 
         return module.globals[envname]
 

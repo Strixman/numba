@@ -1,5 +1,7 @@
+import contextlib
 import warnings
 import functools
+import itertools
 import locale
 import weakref
 import ctypes
@@ -28,6 +30,15 @@ _x86arch = frozenset(['x86', 'i386', 'i486', 'i586', 'i686', 'i786',
 def _is_x86(triple):
     arch = triple.split('-')[0]
     return arch in _x86arch
+
+
+def _is_linux_riscv64(triple):
+    parts = ll.get_triple_parts(triple)
+    return parts.Arch == 'riscv64' and parts.OS == 'linux'
+
+
+# The baseline of the Linux LP64D ABI
+_RV64GC = '+m,+a,+f,+d,+c'
 
 
 def _parse_refprune_flags():
@@ -984,10 +995,13 @@ class CPUCodeLibrary(CodeLibrary):
             self._shared_module = ll.parse_bitcode(shared_bitcode)
             self._finalize_final_module()
             # Load symbols from cache
-            self._codegen._engine._load_defined_symbols(self._shared_module)
+            self._load_cached_symbols()
             return self
         else:
             raise ValueError("unsupported serialization kind %r" % (kind,))
+
+    def _load_cached_symbols(self):
+        self._codegen._engine._load_defined_symbols(self._shared_module)
 
 
 class AOTCodeLibrary(CPUCodeLibrary):
@@ -1000,6 +1014,7 @@ class AOTCodeLibrary(CPUCodeLibrary):
         This function implicitly calls .finalize().
         """
         self._ensure_finalized()
+        self._codegen._check_portable(self._final_module)
         return self._codegen._tm.emit_object(self._final_module)
 
     def emit_bitcode(self):
@@ -1042,6 +1057,29 @@ class JITCodeLibrary(CPUCodeLibrary):
         self._codegen._scan_and_fix_unresolved_refs(self._final_module)
         with self._recorded_timings.record_legacy("Finalize object"):
             self._codegen._engine.finalize_object()
+
+
+class OrcJITCodeLibrary(JITCodeLibrary):
+    def _finalize_specific(self):
+        codegen = self._codegen
+        engine = codegen._engine
+        # A cache hit has an empty final module and the IR used for inlining.
+        module = (self._shared_module if self._disable_inspection
+                  else self._final_module)
+        linker = codegen._rtlinker
+        linker.scan_unresolved_symbols(module, engine)
+        with self._recorded_timings.record_legacy("Finalize object"):
+            obj = self._object_getbuffer_hook(self._final_module)
+            if obj is None:
+                obj = codegen._tm.emit_object(self._final_module)
+            engine.link_object(module, obj)
+            self._object_compiled_hook(self._final_module, obj)
+        linker.scan_defined_symbols(module)
+        linker.resolve(engine)
+
+    def _load_cached_symbols(self):
+        # JITLink loaded the object and recorded its symbols above.
+        pass
 
 
 class RuntimeLinker(object):
@@ -1160,6 +1198,66 @@ class JitEngine(object):
         ll.ExecutionEngine.get_global_value_address
         )
 
+    @property
+    def target_data(self):
+        return self._ee.target_data
+
+
+class OrcJitEngine:
+    """Link one JITDylib per Numba library to allow duplicate definitions."""
+
+    def __init__(self, tm):
+        self._jit = ll.create_lljit_compiler(tm, use_jit_link=True)
+        self.target_data = self._jit.target_data
+        self._library_ids = itertools.count()
+        self._libraries = []
+        self._symbols = {}
+        self._environments = {}
+
+    def get_env_address(self, name):
+        # An environment can be referenced by multiple separately linked
+        # libraries. Give all their relocations the same pointer slot.
+        return ctypes.addressof(self._environments.setdefault(name,
+                                                             ctypes.c_void_p()))
+
+    def link_object(self, module, obj):
+        builder = ll.JITLibraryBuilder().add_object_img(obj)
+        builder.add_current_process()
+        exports = []
+        for value in (*module.functions, *module.global_variables):
+            name = value.name
+            if value.is_declaration:
+                # The process search generator cannot see symbols registered
+                # through ll.add_symbol (e.g. the parallel scheduler).
+                if name.startswith('_ZN08NumbaEnv'):
+                    address = self.get_env_address(name)
+                else:
+                    address = self._symbols.get(name) or ll.address_of_symbol(name)
+                if address:
+                    builder.import_symbol(name, address)
+            elif (value.linkage not in (ll.Linkage.internal, ll.Linkage.private,
+                                        ll.Linkage.available_externally)
+                  and value.visibility != ll.Visibility.hidden):
+                builder.export_symbol(name)
+                exports.append(name)
+
+        # Keep the tracker alive for as long as any native call can use it.
+        # ORC reserves a library name even if materialization fails.
+        tracker = builder.link(self._jit, str(next(self._library_ids)))
+        self._libraries.append(tracker)
+        self._symbols.update((name, tracker[name]) for name in exports)
+
+    def add_global_mapping(self, value, address):
+        self._symbols[value.name] = address
+
+    def is_symbol_defined(self, name):
+        return name in self._symbols
+
+    def get_function_address(self, name):
+        return self._symbols[name]
+
+    get_global_value_address = get_function_address
+
 
 class Codegen(metaclass=ABCMeta):
     """
@@ -1171,6 +1269,8 @@ class Codegen(metaclass=ABCMeta):
     ``self._data_layout``: the data layout for the target.
     ``self._target_data``: the binding layer ``TargetData`` for the target.
     """
+
+    uses_jitlink = False
 
     @abstractmethod
     def _create_empty_module(self, name):
@@ -1208,6 +1308,8 @@ class CPUCodegen(Codegen):
     def __init__(self, module_name):
         initialize_llvm()
 
+        self._riscv64 = _is_linux_riscv64(ll.get_process_triple())
+        self._scalar_only = False
         self._data_layout = None
         self._llvm_module = ll.parse_assembly(
             str(self._create_empty_module(module_name)))
@@ -1223,15 +1325,9 @@ class CPUCodegen(Codegen):
         self._tm_features = self._customize_tm_features()
         self._customize_tm_options(tm_options)
         tm = target.create_target_machine(**tm_options)
-        use_lmm = config.USE_LLVMLITE_MEMORY_MANAGER
-        engine = ll.create_mcjit_compiler(llvm_module, tm, use_lmm=use_lmm)
-
-        if config.ENABLE_PROFILING:
-            engine.enable_jit_events()
-
         self._tm = tm
-        self._engine = JitEngine(engine)
-        self._target_data = engine.target_data
+        self._engine = self._create_engine(llvm_module, tm)
+        self._target_data = self._engine.target_data
         self._data_layout = str(self._target_data)
 
         if config.OPT.is_opt_max:
@@ -1252,8 +1348,14 @@ class CPUCodegen(Codegen):
             self._loopvect = False
             self._opt_level = 0
 
-        self._engine.set_object_cache(self._library_class._object_compiled_hook,
-                                      self._library_class._object_getbuffer_hook)
+    def _create_engine(self, llvm_module, tm):
+        use_lmm = config.USE_LLVMLITE_MEMORY_MANAGER
+        engine = ll.create_mcjit_compiler(llvm_module, tm, use_lmm=use_lmm)
+        if config.ENABLE_PROFILING:
+            engine.enable_jit_events()
+        engine.set_object_cache(self._library_class._object_compiled_hook,
+                                self._library_class._object_getbuffer_hook)
+        return JitEngine(engine)
 
     def _create_empty_module(self, name):
         ir_module = llvmir.Module(cgutils.normalize_ir_text(name))
@@ -1291,6 +1393,8 @@ class CPUCodegen(Codegen):
         opt_level = kwargs.pop('opt', config.OPT)
         loop_vectorize = kwargs.pop('loop_vectorize', config.LOOP_VECTORIZE)
         slp_vectorize = kwargs.pop('slp_vectorize', config.SLP_VECTORIZE)
+        if self._scalar_only:
+            loop_vectorize = slp_vectorize = False
 
         pb = create_pass_builder(self._tm, opt=opt_level,
                                  loop_vectorize=loop_vectorize,
@@ -1354,14 +1458,22 @@ class CPUCodegen(Codegen):
         return builder.bitcast(builder.load(fnptr), fnty.as_pointer())
 
     def _get_host_cpu_name(self):
-        return (ll.get_host_cpu_name()
-                if config.CPU_NAME is None
-                else config.CPU_NAME)
+        name = config.CPU_NAME
+        if self._riscv64:
+            return _get_riscv64_cpu_name(name)
+        return ll.get_host_cpu_name() if name is None else name
 
     def _get_host_cpu_features(self):
         if config.CPU_FEATURES is not None:
             return config.CPU_FEATURES
         return get_host_cpu_features()
+
+    def _get_riscv64_features(self):
+        # A generic CPU and kernels without hwprobe still need RV64GC.
+        features = config.CPU_FEATURES
+        if features is None:
+            features = _get_riscv64_host_features()
+        return f'{_RV64GC},{features}' if features else _RV64GC
 
 
 class AOTCPUCodegen(CPUCodegen):
@@ -1385,11 +1497,41 @@ class AOTCPUCodegen(CPUCodegen):
         options['reloc'] = 'pic'
         options['codemodel'] = 'default'
         options['features'] = self._tm_features
+        if self._riscv64:
+            options.update(cpu=_get_riscv64_cpu_name(cpu_name or 'generic'),
+                           abiname='lp64d', codemodel='medium')
 
     def _customize_tm_features(self):
         # ISA features are selected according to the requested CPU model
         # in _customize_tm_options()
+        if self._riscv64:
+            if self._cpu_name == 'host':
+                return self._get_riscv64_features()
+            return _RV64GC
         return ''
+
+    @contextlib.contextmanager
+    def portable_libraries(self, jit_codegen):
+        """
+        AOT code links libraries that *jit_codegen* optimizes for the host.
+        Keep scalable vectors out of them unless the AOT code is for the host
+        as well, LLVM cannot lower those for a CPU without a vector unit.
+        """
+        previous = jit_codegen._scalar_only
+        jit_codegen._scalar_only = self._riscv64 and self._cpu_name != 'host'
+        try:
+            yield
+        finally:
+            jit_codegen._scalar_only = previous
+
+    def _check_portable(self, module):
+        # LLVM would abort the process.
+        if (self._riscv64 and self._cpu_name != 'host'
+                and '<vscale x ' in str(module)):
+            raise RuntimeError(
+                "Cannot reuse functions that the JIT compiler has vectorized "
+                "for the host. Compile the module in a new process or set its "
+                "target_cpu to 'host'.")
 
     def _add_module(self, module):
         pass
@@ -1401,6 +1543,23 @@ class JITCPUCodegen(CPUCodegen):
     """
 
     _library_class = JITCodeLibrary
+
+    @property
+    def uses_jitlink(self):
+        return self._riscv64
+
+    def _create_engine(self, llvm_module, tm):
+        if self.uses_jitlink:
+            self._library_class = OrcJITCodeLibrary
+            return OrcJitEngine(tm)
+        return super()._create_engine(llvm_module, tm)
+
+    def magic_tuple(self):
+        key = super().magic_tuple()
+        if self._riscv64:
+            # Version 2 uses external slots for Numba environment pointers.
+            return (*key, "orc", ll.llvm_version_info, 2)
+        return key
 
     def _customize_tm_options(self, options):
         # As long as we don't want to ship the code to another machine,
@@ -1429,11 +1588,21 @@ class JITCPUCodegen(CPUCodegen):
             # Mark that this is making a JIT engine
             options['jit'] = True
 
+        if self._riscv64:
+            # Use the Linux hard-float ABI for calls into libm and CPython.
+            # PIC sequences let JITLink place external symbols out of range.
+            options.update(abiname='lp64d', reloc='pic', codemodel='medium')
+
     def _customize_tm_features(self):
         # For JIT target, we will use LLVM to get the feature map
+        if self._riscv64:
+            return self._get_riscv64_features()
         return self._get_host_cpu_features()
 
     def _add_module(self, module):
+        if self._riscv64:
+            # The ORC library links after recursion slots are registered.
+            return
         self._engine.add_module(module)
         # XXX: disabling remove module due to MCJIT engine leakage in
         #      removeModule.  The removeModule causes consistent access
@@ -1446,7 +1615,10 @@ class JITCPUCodegen(CPUCodegen):
 
         Update the GlobalVariable named *env_name* to the address of *env*.
         """
-        gvaddr = self._engine.get_global_value_address(env_name)
+        if self.uses_jitlink:
+            gvaddr = self._engine.get_env_address(env_name)
+        else:
+            gvaddr = self._engine.get_global_value_address(env_name)
         envptr = (ctypes.c_void_p * 1).from_address(gvaddr)
         envptr[0] = ctypes.c_void_p(id(env))
 
@@ -1456,6 +1628,52 @@ def initialize_llvm():
     """
     ll.initialize_native_target()
     ll.initialize_native_asmprinter()
+
+
+def _get_riscv64_cpu_name(name=None):
+    if name is None:
+        # LLVM names the first CPU. Its model can enable vendor extensions and
+        # vector lengths that other kinds of cores in the system do not have.
+        name = 'generic' if _is_hybrid_riscv64() else ll.get_host_cpu_name()
+    return 'generic-rv64' if name == 'generic' else name
+
+
+@functools.cache
+def _is_hybrid_riscv64():
+    try:
+        with open('/proc/cpuinfo') as f:
+            return len({line for line in f if line.startswith('uarch')}) > 1
+    except OSError:
+        return False
+
+
+def _get_riscv64_host_features():
+    try:
+        features = ll.get_host_cpu_features()
+    except RuntimeError:
+        features = ll.FeatureMap()
+    if 'v' not in features:
+        # LLVM uses riscv_hwprobe. Older kernels report V in AT_HWCAP only.
+        at_hwcap = 16
+        vector_bit = 1 << (ord('V') - ord('A'))
+        getauxval = ctypes.CDLL(None).getauxval
+        getauxval.argtypes = (ctypes.c_ulong,)
+        getauxval.restype = ctypes.c_ulong
+        features['v'] = bool(getauxval(at_hwcap) & vector_bit)
+    if features['v']:
+        # The kernel can omit bits for Zve subsets implied by V. A negative
+        # flag for any of these subsets would disable V again in LLVM.
+        for name in ('zve32x', 'zve32f', 'zve64x', 'zve64f', 'zve64d'):
+            if features.get(name) is False:
+                del features[name]
+    if _is_hybrid_riscv64():
+        # LLVM reports the vector length of the current CPU. Others can have
+        # shorter vectors, so rely on the minimum of V only.
+        for name in [k for k in features if k.startswith('zvl')]:
+            del features[name]
+    # LLVM 23 detects this feature, but its RISC-V target warns about the name.
+    features.pop('zicfiss', None)
+    return features.flatten()
 
 
 def get_host_cpu_features():

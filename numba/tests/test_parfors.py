@@ -348,10 +348,9 @@ class TestParforsBase(TestCase):
 
     def _get_gufunc_modules(self, cres, magicstr, checkstr=None):
         """ gets the gufunc LLVM Modules"""
-        _modules = [x for x in cres.library._codegen._engine._ee._modules]
-        # make sure to only use modules that are actually used by cres and
-        # aren't just in the EE by virtue of shared compilation context.
-        potential_matches = self._filter_mod(_modules, magicstr,
+        # Parfor lowering links its kernel and wrapper into this library.
+        modules = [lib._final_module for lib in cres.library._linking_libraries]
+        potential_matches = self._filter_mod(modules, magicstr,
                                              checkstr=checkstr)
 
         lib_asm = cres.library.get_asm_str()

@@ -16,7 +16,7 @@ import llvmlite.binding as ll
 
 import unittest
 from numba import njit
-from numba.core.codegen import JITCPUCodegen
+from numba.core.codegen import JITCPUCodegen, _is_linux_riscv64
 from numba.core.compiler_lock import global_compiler_lock
 from numba.tests.support import TestCase
 
@@ -49,6 +49,7 @@ asm_sum_outer = """
 
 
 ctypes_sum_ty = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_int)
+_uses_jitlink = _is_linux_riscv64(ll.get_process_triple())
 
 
 class JITCPUCodegenTestCase(TestCase):
@@ -192,8 +193,7 @@ class JITCPUCodegenTestCase(TestCase):
 
     # Lifetime tests
 
-    @unittest.expectedFailure  # MCJIT removeModule leaks and it is disabled
-    def test_library_lifetime(self):
+    def _check_library_lifetime(self):
         library = self.compile_module(asm_sum_outer, asm_sum_inner)
         # Exercise code generation
         library.enable_object_caching()
@@ -205,6 +205,15 @@ class JITCPUCodegenTestCase(TestCase):
         # Both the library and its backing LLVM module are collected
         self.assertIs(u(), None)
         self.assertIs(v(), None)
+
+    @unittest.skipIf(_uses_jitlink, "requires MCJIT")
+    @unittest.expectedFailure  # MCJIT removeModule leaks and it is disabled
+    def test_library_lifetime_mcjit(self):
+        self._check_library_lifetime()
+
+    @unittest.skipUnless(_uses_jitlink, "requires JITLink")
+    def test_library_lifetime_jitlink(self):
+        self._check_library_lifetime()
 
 
 class TestWrappers(TestCase):
