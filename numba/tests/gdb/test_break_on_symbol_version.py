@@ -36,6 +36,7 @@ class Test(TestCase):
         driver.set_breakpoint(symbol=vsym)
         driver.run()
         driver.check_hit_breakpoint(number=1)
+        driver.skip_function_prologue(definition_line=10)
         driver.assert_regex_output(r'^.*foo\[abi:v2\].*line="11"')
         driver.stack_list_arguments(2)
         expect = ('[frame={level="0",args=[{name="x",type="Literal[int](10)",'
@@ -45,6 +46,7 @@ class Test(TestCase):
         driver.set_breakpoint(symbol="foo")
         driver.cont()
         driver.check_hit_breakpoint(number=2)
+        driver.skip_function_prologue(definition_line=10)
         driver.assert_regex_output(r'^.*foo\[abi:v3\].*line="11"')
         driver.stack_list_arguments(2)
         expect = ('[frame={level="0",args=[{name="x",type="Literal[int](20)",'
@@ -53,6 +55,7 @@ class Test(TestCase):
         # and again, hit the third foo
         driver.cont()
         driver.check_hit_breakpoint(number=2)
+        driver.skip_function_prologue(definition_line=10)
         driver.assert_regex_output(r'^.*foo\[abi:v4\].*line="11"')
         driver.stack_list_arguments(2)
         expect = ('[frame={level="0",args=[{name="x",type="Literal[int](30)",'

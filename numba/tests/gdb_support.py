@@ -127,6 +127,11 @@ class GdbMIDriver(object):
         """gdb command ~= 'next'"""
         self._run_command('-exec-next', expect=r'\*stopped,.*\r\n')
 
+    def skip_function_prologue(self, definition_line):
+        # A symbol breakpoint may stop before arguments have been spilled.
+        if f'line="{definition_line}"' in self._captured.after.decode():
+            self.next()
+
     def step(self):
         """gdb command ~= 'step'"""
         self._run_command('-exec-step', expect=r'\*stopped,.*\r\n')

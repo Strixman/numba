@@ -4,6 +4,7 @@ from numba.tests.gdb_support import needs_gdb, skip_unless_pexpect, GdbMIDriver
 from unittest.mock import patch, Mock
 from numba.core import datamodel
 import numpy as np
+import platform
 from numba import typeof
 import ctypes as ct
 import unittest
@@ -30,9 +31,11 @@ class TestGDBDwarf(TestCase):
 
     def _subprocess_test_runner(self, test_mod):
         themod = f'numba.tests.gdb.{test_mod}'
+        timeout = 180 if platform.machine() == 'riscv64' else 60
         self.subprocess_test_runner(test_module=themod,
                                     test_class='Test',
                                     test_name='test',
+                                    timeout=timeout,
                                     envvars=self._NUMBA_OPT_0_ENV)
 
     def test_basic(self):
