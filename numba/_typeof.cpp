@@ -393,6 +393,10 @@ compute_fingerprint(string_writer_t *w, PyObject *val)
             TRY(string_writer_put_char, w, 'W');
         else
             TRY(string_writer_put_char, w, 'R');
+        if (PyArray_ISALIGNED(ary))
+            TRY(string_writer_put_char, w, 'A');
+        else
+            TRY(string_writer_put_char, w, 'U');
         return compute_dtype_fingerprint(w, PyArray_DESCR(ary));
     }
     if (PyList_Check(val)) {
@@ -812,8 +816,8 @@ int typecode_ndarray(PyObject *dispatcher, PyArrayObject *ary) {
 FALLBACK:
     /* Slower path, for non-trivial array types */
 
-    /* If this isn't a structured array then we can't use the cache */
-    if (PyArray_TYPE(ary) != NPY_VOID)
+    /* The structured dtype cache assumes naturally aligned data. */
+    if (PyArray_TYPE(ary) != NPY_VOID || !PyArray_ISALIGNED(ary))
         return typecode_using_fingerprint(dispatcher, (PyObject *) ary);
 
     /* Check type cache */
