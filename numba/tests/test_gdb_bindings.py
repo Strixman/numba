@@ -152,13 +152,13 @@ class TestGdbBinding(TestCase):
                                  stderr=subprocess.PIPE,
                                  env=env,
                                  shell=True)
-        # finish in 20s or kill it, there's no work being done
+        # Allow extra time for compilation and GDB startup on riscv64.
 
         def kill():
             popen.stdout.flush()
             popen.stderr.flush()
             popen.kill()
-        timeout = threading.Timer(20., kill)
+        timeout = threading.Timer(90. if _arch_name == 'riscv64' else 20., kill)
         try:
             timeout.start()
             out, err = popen.communicate()

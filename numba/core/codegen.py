@@ -1207,7 +1207,8 @@ class OrcJitEngine:
     """Link one JITDylib per Numba library to allow duplicate definitions."""
 
     def __init__(self, tm):
-        self._jit = ll.create_lljit_compiler(tm, use_jit_link=True)
+        self._jit = ll.create_lljit_compiler(tm, use_jit_link=True,
+                                            enable_debugger=True)
         self.target_data = self._jit.target_data
         self._library_ids = itertools.count()
         self._libraries = []
