@@ -5428,7 +5428,8 @@ def _array_copy(context, builder, sig, args):
             dest_ptr = cgutils.get_item_pointer2(context, builder, dest_data,
                                                  shapes, dest_strides,
                                                  rettype.layout, indices)
-            builder.store(builder.load(src_ptr), dest_ptr)
+            value = load_item(context, builder, arytype, src_ptr)
+            store_item(context, builder, rettype, value, dest_ptr)
 
     return impl_ret_new_ref(context, builder, sig.return_type, ret._getvalue())
 
@@ -7118,7 +7119,8 @@ def array_argsort(context, builder, sig, args):
 @lower_cast(types.Array, types.Array)
 def array_to_array(context, builder, fromty, toty, val):
     # Type inference should have prevented illegal array casting.
-    assert fromty.mutable != toty.mutable or toty.layout == 'A'
+    assert (fromty.mutable != toty.mutable or toty.layout == 'A'
+            or (fromty.aligned and not toty.aligned))
     return val
 
 

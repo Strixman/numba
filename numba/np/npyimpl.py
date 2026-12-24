@@ -119,12 +119,23 @@ class _ArrayIndexingHelper(namedtuple('_ArrayIndexingHelper',
 
 class _ArrayHelper(namedtuple('_ArrayHelper', ('context', 'builder',
                                                'shape', 'strides', 'data',
-                                               'layout', 'base_type', 'ndim',
-                                               'return_val'))):
+                                               'array_type', 'return_val'))):
     """Helper class to handle array arguments/result.
     It provides methods to generate code loading/storing specific
     items as well as support code for handling indices.
     """
+    @property
+    def ndim(self):
+        return self.array_type.ndim
+
+    @property
+    def layout(self):
+        return self.array_type.layout
+
+    @property
+    def base_type(self):
+        return self.array_type.dtype
+
     def create_iter_indices(self):
         intpty = self.context.get_value_type(types.intp)
         ZERO = ir.Constant(ir.IntType(intpty.width), 0)
@@ -146,16 +157,14 @@ class _ArrayHelper(namedtuple('_ArrayHelper', ('context', 'builder',
                                          inds=indices)
 
     def load_data(self, indices):
-        model = self.context.data_model_manager[self.base_type]
         ptr = self._load_effective_address(indices)
-        return model.load_from_data_pointer(self.builder, ptr)
+        return arrayobj.load_item(self.context, self.builder, self.array_type,
+                                  ptr)
 
     def store_data(self, indices, value):
-        ctx = self.context
-        bld = self.builder
-        store_value = ctx.get_value_as_data(bld, self.base_type, value)
-        assert ctx.get_data_type(self.base_type) == store_value.type
-        bld.store(store_value, self._load_effective_address(indices))
+        ptr = self._load_effective_address(indices)
+        arrayobj.store_item(self.context, self.builder, self.array_type,
+                            value, ptr)
 
 
 class _ArrayGUHelper(namedtuple('_ArrayHelper', ('context', 'builder',
@@ -319,7 +328,7 @@ def _prepare_argument(ctxt, bld, inp, tyinp, where='input operand'):
         shape   = cgutils.unpack_tuple(bld, ary.shape, tyinp.ndim)
         strides = cgutils.unpack_tuple(bld, ary.strides, tyinp.ndim)
         return _ArrayHelper(ctxt, bld, shape, strides, ary.data,
-                            tyinp.layout, tyinp.dtype, tyinp.ndim, inp)
+                            tyinp.as_array, inp)
     elif (types.unliteral(tyinp) in types.number_domain | {types.boolean}
           or isinstance(tyinp, npy_types.datetime._NPDatetimeBase)):
         return _ScalarHelper(ctxt, bld, inp, tyinp)
@@ -451,8 +460,7 @@ def _build_array(context, builder, array_ty, input_types, inputs):
     shape   = cgutils.unpack_tuple(builder, array_val.shape, ndim)
     strides = cgutils.unpack_tuple(builder, array_val.strides, ndim)
     return _ArrayHelper(context, builder, shape, strides, array_val.data,
-                        array_ty.layout, array_ty.dtype, ndim,
-                        out_val)
+                        real_array_ty, out_val)
 
 # ufuncs either return a single result when nout == 1, else a tuple of results
 
