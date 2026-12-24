@@ -479,8 +479,8 @@ def atan_impl(context, builder, sig, args):
         """cmath.atan(z) = -j * cmath.atanh(z j)"""
         r = cmath.atanh(complex(-z.imag, z.real))
         if math.isinf(z.real) and math.isnan(z.imag):
-            # XXX this is odd but necessary
-            return complex(r.imag, r.real)
+            # Match CPython regardless of the sign of a NaN after conversion.
+            return complex(r.imag, -0.0)
         else:
             return complex(r.imag, -r.real)
 
