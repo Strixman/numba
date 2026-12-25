@@ -51,6 +51,12 @@ _skylake_env = {
     "NUMBA_CPU_FEATURES": "",
 }
 
+# For tests that execute the code, which the host may not support with AVX-512.
+_haswell_env = {
+    "NUMBA_CPU_NAME": "haswell",
+    "NUMBA_CPU_FEATURES": "",
+}
+
 # On Linux AArch64, pin the CPU to generic so the tests check fixed-width
 # NEON calls (_ZGVnN2v_sin, _ZGVnN4v_sinf). With host CPU features, LLVM may
 # emit scalable SVE calls instead (_ZGVsMxv_sin, _ZGVsMxv_sinf).
@@ -170,7 +176,7 @@ class TestVectorLibraryIntegration(TestCase):
     @_needs_glibc(vector_library._LIBMVEC_MIN_GLIBC['x86_64'])
     @_needs_veclib('libmvec')
     @TestCase.run_test_in_subprocess(
-        envvars={**_skylake_env, 'NUMBA_VECLIB': 'libmvec'})
+        envvars={**_haswell_env, 'NUMBA_VECLIB': 'libmvec'})
     def test_libmvec_x86_vector_library_call(self):
         self._check_vector_library_call(
             ((np.float32, '_ZGVdN8v_sinf'), (np.float64, '_ZGVdN4v_sin')),
@@ -179,7 +185,7 @@ class TestVectorLibraryIntegration(TestCase):
     @linux_x86_only
     @_needs_veclib('svml')
     @TestCase.run_test_in_subprocess(
-        envvars={**_skylake_env, 'NUMBA_VECLIB': 'svml'})
+        envvars={**_haswell_env, 'NUMBA_VECLIB': 'svml'})
     def test_svml_vector_library_call(self):
         self._check_vector_library_call(
             ((np.float32, '__svml_sinf8'), (np.float64, '__svml_sin4')),
@@ -188,7 +194,7 @@ class TestVectorLibraryIntegration(TestCase):
     @windows_x86_only
     @_needs_veclib('svml')
     @TestCase.run_test_in_subprocess(
-        envvars={**_skylake_env, 'NUMBA_VECLIB': 'svml'})
+        envvars={**_haswell_env, 'NUMBA_VECLIB': 'svml'})
     def test_svml_windows_vector_library_call(self):
         self._check_vector_library_call(
             ((np.float32, '__svml_sinf8'), (np.float64, '__svml_sin4')),
@@ -197,7 +203,7 @@ class TestVectorLibraryIntegration(TestCase):
     @linux_x86_only
     @_needs_veclib('amdlibm')
     @TestCase.run_test_in_subprocess(
-        envvars={**_skylake_env, 'NUMBA_VECLIB': 'amdlibm'})
+        envvars={**_haswell_env, 'NUMBA_VECLIB': 'amdlibm'})
     def test_amdlibm_vector_library_call(self):
         self._check_vector_library_call(
             ((np.float32, 'amd_vrs8_sinf'), (np.float64, 'amd_vrd4_sin')),
