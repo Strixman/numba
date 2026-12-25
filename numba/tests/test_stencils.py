@@ -11,7 +11,8 @@ from numba import njit, stencil
 from numba.core import types, registry
 from numba.core.compiler import compile_extra, Flags
 from numba.core.cpu import ParallelOptions
-from numba.tests.support import skip_parfors_unsupported, _32bit
+from numba.tests.support import (skip_parfors_unsupported, _32bit,
+                                 run_in_subprocess)
 from numba.core.errors import LoweringError, TypingError, NumbaValueError
 import unittest
 
@@ -632,6 +633,23 @@ class TestStencil(TestStencilBase):
             for impl in impls:
                 got = impl.entry_point()
                 np.testing.assert_almost_equal(got, expected)
+
+    def test_first_compilation_in_process(self):
+        # A direct call has to load the implementations of NumPy functions
+        # itself, if nothing else was compiled before.
+        code = """if 1:
+            import numpy as np
+            from numba import stencil
+
+            @stencil(neighborhood=((-1, 1),))
+            def kernel(a):
+                return np.median(a[-1:2])
+
+            np.testing.assert_equal(kernel(np.array([1., 5., 2.])),
+                                    [0., 2., 0.])
+            """
+        # Raises an error if the process fails.
+        run_in_subprocess(code, timeout=120)
 
 
 @skip_unsupported
