@@ -769,6 +769,7 @@ class StencilFunc(object):
 
     def __call__(self, *args, **kwargs):
         self._typingctx.refresh()
+        self._targetctx.refresh()
         if (self.neighborhood is not None and
             len(self.neighborhood) != args[0].ndim):
             raise NumbaValueError("{} dimensional neighborhood specified for "
