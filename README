@@ -1,0 +1,5 @@
+Packages for riscv64
+
+This commit only carries the tag of a release with binaries. It is on no branch,
+since Numba gets its version from the tags of its branches.
+The sources are on the branches riscv and cpu-groups.
